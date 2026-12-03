@@ -1,0 +1,11 @@
+{
+  "id": "LeafyStart",
+  "name": "树叶药膏开局",
+  "description": "普通单人开局固定提供树叶药膏。选中后可以预览、重抽两张变化牌，满意后确认。",
+  "author": "LeafyStart",
+  "version": "1.0.0",
+  "min_game_version": "0.114.0",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": true
+}
