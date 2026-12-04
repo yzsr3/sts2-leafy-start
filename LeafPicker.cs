@@ -3,6 +3,7 @@ using MegaCrit.Sts2.Core.ControllerInput;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.UI;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards;
@@ -13,7 +14,7 @@ namespace LeafyStart;
 
 internal sealed partial class LeafPicker : Control, IOverlayScreen
 {
-    private static readonly Vector2 LayoutSize = new(820, 680);
+    private static readonly Vector2 LayoutSize = new(820, 725);
     private readonly TaskCompletionSource<IReadOnlyList<CardModel>?> _result =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<NGridCardHolder> _holders = new();
@@ -22,14 +23,18 @@ internal sealed partial class LeafPicker : Control, IOverlayScreen
     {
         FontNames = ["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC"]
     };
-    private IReadOnlyList<CardModel> _cards = Array.Empty<CardModel>();
+    private IReadOnlyList<CardModel> _originals = [];
+    private CardModel[] _cards = [];
     private Func<IReadOnlyList<CardModel>> _reroll = null!;
+    private Func<int, IReadOnlyList<CardModel>> _choices = null!;
     private NOverlayStack _stack = null!;
     private Button _rollButton = null!;
     private bool _confirmed;
+    private bool _choosingCard;
 
     public static Task<IReadOnlyList<CardModel>?> ChooseAsync(
-        IReadOnlyList<CardModel> initial, Func<IReadOnlyList<CardModel>> reroll)
+        IReadOnlyList<CardModel> originals, IReadOnlyList<CardModel> initial,
+        Func<IReadOnlyList<CardModel>> reroll, Func<int, IReadOnlyList<CardModel>> choices)
     {
         if (NOverlayStack.Instance is not { } stack)
             return Task.FromResult<IReadOnlyList<CardModel>?>(null);
@@ -39,8 +44,10 @@ internal sealed partial class LeafPicker : Control, IOverlayScreen
             Name = "LeafPicker",
             MouseFilter = MouseFilterEnum.Stop,
             _stack = stack,
-            _cards = initial,
-            _reroll = reroll
+            _originals = originals,
+            _cards = initial.ToArray(),
+            _reroll = reroll,
+            _choices = choices
         };
         picker.TreeExiting += () => picker._result.TrySetResult(null);
         stack.Push(picker);
@@ -60,16 +67,18 @@ internal sealed partial class LeafPicker : Control, IOverlayScreen
         Resized += PlaceLayout;
 
         AddLabel("树叶药膏", 0, 12, LayoutSize.X, 64, 42, new Color("ffe1a0"));
-        for (int i = 0; i < _cards.Count; i++)
+        for (int i = 0; i < _cards.Length; i++)
         {
-            float x = LayoutSize.X / 2 + (i - (_cards.Count - 1) / 2f) * 365f;
-            string source = _cards.Count == 1 ? "变化结果" : i == 0 ? "打击变化为" : "防御变化为";
-            AddLabel(source, x - 155, 96, 310, 42, 25, new Color("e8dfcf"));
+            float x = LayoutSize.X / 2 + (i - (_cards.Length - 1) / 2f) * 365f;
+            AddLabel(_originals[i].Title + "变化为", x - 155, 96, 310, 42, 25, new Color("e8dfcf"));
             AddCard(i, x);
+            int slot = i;
+            AddButton($"PickCard{i}", "自选这张牌", new Rect2(x - 100, 553, 200, 48),
+                () => TaskHelper.RunSafely(PickCard(slot)), primary: false, fontSize: 23);
         }
 
-        _rollButton = AddButton("Reroll", "再摇一次", 145, Reroll, primary: false);
-        var confirmButton = AddButton("Confirm", "就用这组", 435, Confirm, primary: true);
+        _rollButton = AddButton("Reroll", "再摇一次", new Rect2(145, 638, 240, 66), Reroll, primary: false);
+        var confirmButton = AddButton("Confirm", "就用这组", new Rect2(435, 638, 240, 66), Confirm, primary: true);
         _rollButton.FocusNeighborRight = _rollButton.GetPathTo(confirmButton);
         confirmButton.FocusNeighborLeft = confirmButton.GetPathTo(_rollButton);
         _rollButton.GrabFocus();
@@ -102,18 +111,39 @@ internal sealed partial class LeafPicker : Control, IOverlayScreen
 
     private void Reroll()
     {
-        if (_result.Task.IsCompleted || !IsVisibleInTree())
+        if (_result.Task.IsCompleted || _choosingCard || !IsVisibleInTree())
             return;
 
         var next = _reroll();
         for (int i = 0; i < _holders.Count; i++)
             _holders[i].ReassignToCard(next[i], PileType.None, null, ModelVisibility.Visible);
-        _cards = next;
+        _cards = next.ToArray();
+    }
+
+    private async Task PickCard(int slot)
+    {
+        if (_result.Task.IsCompleted || _choosingCard || !IsVisibleInTree() || _stack.Peek() != this)
+            return;
+
+        _choosingCard = true;
+        try
+        {
+            var selected = await CardPoolPicker.ChooseAsync(_choices(slot), $"选择「{_originals[slot].Title}」的变化结果");
+            if (selected is null || _result.Task.IsCompleted)
+                return;
+
+            _holders[slot].ReassignToCard(selected, PileType.None, null, ModelVisibility.Visible);
+            _cards[slot] = selected;
+        }
+        finally
+        {
+            _choosingCard = false;
+        }
     }
 
     private void Confirm()
     {
-        if (_result.Task.IsCompleted || !IsVisibleInTree())
+        if (_result.Task.IsCompleted || _choosingCard || !IsVisibleInTree())
             return;
         _confirmed = true;
         _stack.Remove(this);
@@ -145,18 +175,18 @@ internal sealed partial class LeafPicker : Control, IOverlayScreen
         _layout.AddChild(label);
     }
 
-    private Button AddButton(string name, string text, float x, Action pressed, bool primary)
+    private Button AddButton(string name, string text, Rect2 bounds, Action pressed, bool primary, int fontSize = 28)
     {
         var button = new Button
         {
             Name = name,
             Text = text,
-            Position = new Vector2(x, 590),
-            Size = new Vector2(240, 66),
+            Position = bounds.Position,
+            Size = bounds.Size,
             MouseDefaultCursorShape = CursorShape.PointingHand
         };
         button.AddThemeFontOverride("font", _font);
-        button.AddThemeFontSizeOverride("font_size", 28);
+        button.AddThemeFontSizeOverride("font_size", fontSize);
         button.AddThemeStyleboxOverride("normal", primary
             ? ButtonStyle("d7b677", "f4d599") : ButtonStyle("344038", "a59e81"));
         button.AddThemeStyleboxOverride("hover", primary

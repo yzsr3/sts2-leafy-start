@@ -46,20 +46,23 @@ internal static class LeafyPoulticePatch
             var gameRng = owner.PlayerRng.Transformations;
             var previewRng = new Rng(gameRng.ToSerializable());
 
+            CardModel Preview(CardModel canonical)
+            {
+                var card = canonical.ToMutable();
+                card.Owner = owner;
+                return card;
+            }
+
             IReadOnlyList<CardModel> Roll()
             {
-                return pools.Select(pool =>
-                {
-                    var preview = previewRng.NextItem(pool)!.ToMutable();
-                    preview.Owner = owner;
-                    return preview;
-                }).ToArray();
+                return pools.Select(pool => Preview(previewRng.NextItem(pool)!)).ToArray();
             }
 
             var initial = Roll();
             // Only the ordinary opening draw advances the run's transformations stream.
             var afterOpeningRoll = previewRng.ToSerializable();
-            var chosen = await LeafPicker.ChooseAsync(initial, Roll);
+            var chosen = await LeafPicker.ChooseAsync(originals, initial, Roll,
+                slot => pools[slot].Select(Preview).ToArray());
             if (chosen is null)
                 throw new OperationCanceledException("The run closed before a card pair was accepted.");
 
